@@ -1,0 +1,269 @@
+#include <user_code.h>
+#include <microphone.h>
+#include <speaker.h>
+#include <light.h>
+#include <abstraction.h>
+#include <debug_messages.h>
+#include <layer3_generic.h>
+#include <stdint.h>
+#include <string.h>
+
+extern int8_t my_parent_uart;
+// =========================
+// Global Variables
+// =========================
+uint8_t counter;         // General-purpose counter (unused in this code)
+uint8_t x, y, z;          // Coordinates of the block in 3D space
+uint8_t coordSet = 0;    // Flag to indicate whether coordinates are already set
+uint8_t my_parent;
+uint8_t my_children[6] = {0, 0, 0, 0, 0, 0};
+uint8_t my_neighborhood[6] = {0, 0, 0, 0, 0, 0};
+const uint8_t INITIATE_MSG = 1;
+const uint8_t IS_CHILD_MSG = 2;
+const uint8_t DT_TO_BB_MSG = 3;
+const uint8_t NEIGHBOR_REMOVED_MSG = 3;
+
+// =========================
+// Enumerations
+// =========================
+//typedef enum portReferences {
+//    NORTH, DOWN, EAST, WEST, SOUTH, UP, NUM_PORTS, UNDEFINED = 255
+//} portReferences;        // Ports to connect to neighboring blocks
+
+typedef enum debugMessages {
+    CONFIGURATION, NEIGHBOR_REMOVED, NEIGHBOR_ADDED, NEIGHBORHOOD_STATE
+} debugMessages;          // Types of debug messages
+
+// =========================
+// Coordinate Message Struct
+// =========================
+typedef struct {
+    uint8_t message_type; // Type of message (1 = coordinate message)
+    uint8_t x;             // X coordinate
+    uint8_t y;             // Y coordinate
+    uint8_t z;             // Z coordinate
+    uint8_t color;
+    uint8_t id;           // Block ID (new)
+} coord_msg_t;
+
+// =========================
+// Coordinate Message Struct
+// =========================
+typedef struct {
+    uint8_t message_type; // Type of message (3 = setColor message)
+    uint8_t id;            // id
+    uint8_t color;         // color index
+} set_color_msg_t;
+
+typedef struct {
+    uint8_t message_type; // Type of message (4 = neighbor removed)
+    uint8_t x;
+    uint8_t y;
+    uint8_t z;
+} neigh_remove_msg_t;
+
+// =========================
+// Initialization function
+// =========================
+void BBinit() {
+
+    // Initialize coordinates to zero
+    x = 0;
+    y = 0;
+    z = 0;
+    coordSet = 0;
+    my_parent = 255; //This block doesn’t have a parent yet.
+
+    for(uint8_t i=0; i<NB_SERIAL_PORT; i++) {
+    	if(is_connected(i)) my_neighborhood[i] = 1;
+    } /*NB_SERIAL_PORT is the total number of physical serial ports on the block.
+
+		is_connected(i) is a function (from the abstraction layer) that checks if port i currently has a physical neighbor connected.
+
+		If a port is connected, then we update the array my_neighborhood[i] = 1.
+
+		This array tracks which ports have active neighbors.
+
+		Ports with no neighbor remain 0.
+
+		After this loop, my_neighborhood contains the initial state of all connections. */
+
+
+    // If this block is the first block (ID = 1), it sets the initial coordinates
+    if (getId() == 1) {
+        sleep_sec(5); // Wait a bit for network to stabilize
+        x =4; y=0; y=0;
+        // Create a coordinate message for broadcasting
+        coord_msg_t msg = {
+            .message_type = INITIATE_MSG,
+            .x = x,
+            .y = y,
+            .z = z,
+            .color = (x + y + z) % NB_COLORS, //(New there was no color before)
+            .id = getId()  // Each block sends *its own* ID (New°
+        };
+
+        coordSet = 1; // Mark coordinates as set
+
+        // Broadcast the coordinates to all connected neighbors/interfaces
+        send_broadcast_message((uint8_t *) &msg, sizeof(coord_msg_t), 1);
+
+        // Set the LED color based on the sum of coordinates
+        setColor((x + y + z) % NB_COLORS);
+        uint8_t dbgCoordmsg[] = {(uint8_t)CONFIGURATION, (uint8_t)x, (uint8_t)y, (uint8_t)z, (x + y + z) % NB_COLORS, getId()};
+        send_debug_message((uint8_t *)dbgCoordmsg, 6); //it is msg that is sent through the original spanning tree to the pc through usb0
+    }
+}
+
+
+/*Build and send a message containing all connected interfaces
+After initializing the neighborhood, create and send a debug message with the status of all 6 ports.*/
+
+void sendNeighborhoodState() {
+    uint8_t dbgNeighborMsg[1 + 1 + 6];
+    // message_type + block_id + 6 ports (N, D, E, W, S, U)
+
+    dbgNeighborMsg[0] = (uint8_t)NEIGHBORHOOD_STATE;
+    dbgNeighborMsg[1] = getId();
+
+    for (uint8_t i = 0; i < 6; i++) {
+        dbgNeighborMsg[2 + i] = my_neighborhood[i];
+    }
+
+    send_debug_message((uint8_t *)dbgNeighborMsg, sizeof(dbgNeighborMsg));
+}
+
+
+
+
+void check_removed() {
+	for(uint8_t i=0; i<NB_SERIAL_PORT; i++) {
+		if(my_neighborhood[i] && !is_connected(i)) {
+			my_neighborhood[i] = 0;
+			my_children[i] = 0;
+
+			int neigh_x, neigh_y, neigh_z;
+			switch(i) {
+			case MY_LEFT: neigh_x = x-1, neigh_y = y; neigh_z=z; break;
+			case MY_RIGHT: neigh_x = x+1, neigh_y = y; neigh_z=z; break;
+			case MY_TOP: neigh_x = x, neigh_y = y; neigh_z=z+1; break;
+			case MY_BOTTOM: neigh_x = x, neigh_y = y; neigh_z=z-1; break;
+			case MY_FRONT: neigh_x = x, neigh_y = y+1; neigh_z=z; break;
+			case MY_BACK: neigh_x = x, neigh_y = y-1; neigh_z=z; break;
+			};
+			neigh_remove_msg_t msg = {
+					.message_type = NEIGHBOR_REMOVED,
+					.x = neigh_x,
+					.y = neigh_y,
+					.z = neigh_z
+			};
+			send_debug_message((uint8_t *)&msg, 4);
+		}
+	}
+}
+
+
+
+
+void check_added() {
+	for(uint8_t i=0; i<NB_SERIAL_PORT; i++) {
+		if(!my_neighborhood[i] && is_connected(i)) {
+			if(getId() == 1 && i == MY_TOP) continue;
+			my_neighborhood[i] = 1;
+		    coord_msg_t msg = {
+				.message_type = INITIATE_MSG,
+				.x = x,
+				.y = y,
+				.z = z,
+				.color = (x + y + z) % NB_COLORS, //(New there was no color before)
+				.id = getId()  // Each block sends *its own* ID (New°
+			};
+		    sleep_sec(3);
+			sendMessage(i,  (uint8_t *)&msg, sizeof(coord_msg_t), 1);
+		}
+	}
+}
+
+// =========================
+// Main loop (empty for now)
+// =========================
+void BBloop() {
+    // The loop can contain continuous tasks for the block
+	check_removed();
+	check_added();
+}
+
+// =========================
+// Process incoming standard packet
+// =========================
+uint8_t process_standard_packet(L3_packet *packet) {
+    uint8_t sender = packet->io_port; // Identify which port sent the message
+    // Check if this is a coordinate message
+    if (packet->packet_content[0] == INITIATE_MSG) {
+        // If coordinates are already set, ignore
+        if (coordSet) return 0;
+        my_parent = sender;
+        uint8_t is_child_message[1] = {IS_CHILD_MSG};
+        sendMessage(my_parent, (uint8_t *)&is_child_message, 1, 0);
+        // Cast packet content to coordinate message
+        coord_msg_t *pkt = (coord_msg_t *)packet->packet_content;
+
+        // Update coordinates based on the sender's position
+        switch (sender) {
+            case MY_LEFT:  x = pkt->x + 1; y = pkt->y; z = pkt->z; break;
+            case MY_BACK: x = pkt->x; y = pkt->y + 1; z = pkt->z; break;
+            case MY_RIGHT:  x = pkt->x - 1; y = pkt->y; z = pkt->z; break;
+            case MY_FRONT: x = pkt->x; y = pkt->y - 1; z = pkt->z; break;
+            case MY_TOP:    x = pkt->x; y = pkt->y; z = pkt->z - 1; break;
+            case MY_BOTTOM:  x = pkt->x; y = pkt->y; z = pkt->z + 1; break;
+        }
+
+        coordSet = 1; // Mark coordinates as set
+
+        // Prepare a message to propagate coordinates to all neighbors except sender
+        coord_msg_t msg = {
+            .message_type = INITIATE_MSG,
+            .x = x,
+            .y = y,
+            .z = z,
+			.id = getId()    // Add the block ID (new)
+        };
+
+        // Send the message to all connected ports except the sender
+        for (uint8_t i = 0; i < NB_BUFFER_MAX; i++) {
+            if (is_connected(i) && i != sender) {
+                sendMessage(i, (uint8_t *)&msg, sizeof(coord_msg_t), 1);
+            }
+        }
+        // Set LED color based on updated coordinates
+        setColor((x + y + z) % NB_COLORS);
+
+        //Sending positions x y z, colors and ID
+        uint8_t dbgCoordmsg[] = {(uint8_t)CONFIGURATION, x, y, z,(x + y + z) % NB_COLORS, getId()};
+        if(my_parent_uart == -1) my_parent_uart = my_parent;
+	    send_debug_message((uint8_t *)dbgCoordmsg, 6);
+    } else if(packet->packet_content[0] == IS_CHILD_MSG) {
+    	my_children[sender] = 1;
+    }else if (packet->packet_content[0] == DT_TO_BB_MSG) {
+    	set_color_msg_t *pkt = (set_color_msg_t *)packet->packet_content;
+    	 send_debug_message((uint8_t *)pkt, 3);
+    	if(getId() == pkt->id) {
+    		setColor(pkt->color);
+    	} else {
+			uint8_t msg[3] = {pkt->message_type, pkt->id, pkt->color};
+    		for (uint8_t i = 0; i < NB_SERIAL_PORT; i++) {
+				if (is_connected(i) && my_children[i] == 1) {
+					sendMessage(i, (uint8_t *)&msg, 3, 1);
+				}
+			}
+    	}
+    }
+
+    return 0;
+}
+
+// =========================
+// Placeholder for ACK and Unack packet processing
+// =========================
+void process_standard_ack(L3_packet *p) {}
+void process_standard_unack(L3_packet *p) {}

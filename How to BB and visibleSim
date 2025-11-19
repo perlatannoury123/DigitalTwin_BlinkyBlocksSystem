@@ -1,0 +1,65 @@
+# Blinky Blocks Project - Digital Twin and STM32 Application
+
+This repository contains two key components for the Blinky Blocks system: the STM32 firmware (`user_code.c`) and the Digital Twin application (`digitalTwinBBBlockCode.cpp`) in VisibleSim.
+
+---
+
+## 1. STM32 Firmware (`user_code.c`)
+
+**File location:**
+
+```
+STM32CubeIDE/workspace_1.12.0/bb-applications-librarize-core/Release/user_code.c
+```
+
+### Steps to Run:
+
+1. **Build the program** in STM32CubeIDE.
+
+2. **Flash and monitor the device** using the terminal:
+
+```bash
+# Flash the main program
+blinkyApploaderCLI -t -p bb-applications-librarize-core.hex -s /dev/ttyUSB0 -q
+
+# Flash the bootloader (if needed)
+blinkyApploaderCLI -t -j 0x8010000 -s /dev/ttyUSB0 -q
+
+# Monitor logs
+stdbuf -oL blinkyApploaderCLI -t -s /dev/ttyUSB0 | tee /tmp/bbfifo
+```
+
+---
+
+## 2. Digital Twin in VisibleSim (`digitalTwinBBBlockCode.cpp`)
+
+**File location:**
+
+```
+BlinkyBlocks-DigitalTwin/VisibleSim/applicationsSrc/digitalTwinBB/digitalTwinBBBlockCode.cpp
+```
+
+### Steps to Run:
+
+1. Open two terminal windows.
+
+2. **Terminal 1:** Build the Digital Twin application
+
+```bash
+cd /desktop/VisibleSim
+make -j 8  # Compiles the application and creates binaries in appBin
+```
+
+3. **Terminal 2:** Run the Digital Twin
+
+```bash
+cd /desktop/VisibleSim/applicationsBin/digitalTwinBB
+./digitalTwinBB -r
+```
+
+### Notes:
+
+* Make sure the STM32 device is connected via `/dev/ttyUSB0`.
+* The Digital Twin application communicates with the physical Blinky Blocks through the serial interface and visualizes their state in real-time.
+
+
